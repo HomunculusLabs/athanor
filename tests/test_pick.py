@@ -20,7 +20,7 @@ def test_short_names_drop_the_controller():
     assert pick._short("TCL Alto 6+") == "TCL Alto 6+"
 
 
-def test_mixer_rows_show_outputs_inputs_and_where_each_app_plays():
+def test_mixer_rows_lead_with_the_default_and_keep_the_apps_on_their_own_page():
     m = pick.Mixer(
         outputs=[sink(57, "hdmi", HDMI, 51), sink(68, "bt", "TCL Alto 6+", 95)],
         inputs=[sink(70, "mic", "USB Mic", 40, mute=True)],
@@ -38,12 +38,12 @@ def test_mixer_rows_show_outputs_inputs_and_where_each_app_plays():
     )
     rows, picks = pick.mixer_rows(m)
     assert rows == [
-        "Out    Odyssey G95NC  51%",
         "Out  ✓ TCL Alto 6+  95%",
+        "Out    Odyssey G95NC  51%",
         "In   ✓ USB Mic  mute",
-        "App    Brave → TCL Alto 6+  97%",
+        "Apps →",
     ]
-    assert [kind for kind, _ in picks] == ["out", "out", "in", "app"]
+    assert [kind for kind, _ in picks] == ["out", "out", "in", "apps"]
 
 
 def test_night_temperature_is_the_schedules_warmest(tmp_path):

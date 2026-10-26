@@ -174,21 +174,22 @@ def _app(stream: dict) -> str:
 
 
 def mixer_rows(m: Mixer) -> tuple[list[str], list[tuple[str, dict]]]:
-    """The mixer's first page: outputs, inputs, then each app and where it plays."""
+    """The mixer's first page: the outputs and the inputs, each section led by
+    its default, then the apps. Picking a device switches to it in one step;
+    the defaults and the apps have pages of their own."""
     rows, picks = [], []
-    names = {s["index"]: _short(s.get("description", "")) for s in m.outputs}
-    for sink in m.outputs:
+    outs = sorted(m.outputs, key=lambda s: s.get("name") != m.default_out)
+    ins = sorted(m.inputs, key=lambda s: s.get("name") != m.default_in)
+    for sink in outs:
         mark = "\u2713" if sink.get("name") == m.default_out else " "
         rows.append(f"Out  {mark} {_short(sink.get('description', ''))}  {_level(sink)}")
         picks.append(("out", sink))
-    for source in m.inputs:
+    for source in ins:
         mark = "\u2713" if source.get("name") == m.default_in else " "
         rows.append(f"In   {mark} {_short(source.get('description', ''))}  {_level(source)}")
         picks.append(("in", source))
-    for stream in m.streams:
-        where = names.get(stream.get("sink"), "?")
-        rows.append(f"App    {_app(stream)} \u2192 {where}  {_level(stream)}")
-        picks.append(("app", stream))
+    rows.append("Apps \u2192")
+    picks.append(("apps", {}))
     return rows, picks
 
 
@@ -199,47 +200,78 @@ def _levels(entry: dict) -> list[str]:
     return ["Unmute" if entry.get("mute") else "Mute"] + [f"{v}%" for v in LEVELS]
 
 
+def _set_default(kind: str, name: str) -> None:
+    """Make a device the default output or input, the Omarchy way when its
+    node id can be found, so the OSD and the memory of settings stay in step."""
+    media = "Audio/Sink" if kind == "out" else "Audio/Source"
+    node = _node_ids(media).get(name)
+    way = "output" if kind == "out" else "input"
+    if node is not None:
+        _run("omarchy", "audio", way, "set", "default", str(node), name)
+    else:
+        _run("pactl", f"set-default-{'sink' if kind == 'out' else 'source'}", name)
+
+
+def _device_page(entry: dict, noun: str) -> None:
+    """Mute and volume presets for one device."""
+    pick = _menu(f"{_short(entry.get('description', ''))}:", _levels(entry))
+    if pick is None:
+        return
+    name = str(entry.get("name", ""))
+    if pick.endswith("%"):
+        _run("pactl", f"set-{noun}-volume", name, pick)
+    else:
+        _run("pactl", f"set-{noun}-mute", name, "toggle")
+
+
+def _app_page(m: Mixer, stream: dict) -> None:
+    """Volumes for one app, and a move to any other output."""
+    others = [s for s in m.outputs if s.get("index") != stream.get("sink")]
+    options = _levels(stream) + [f"Play on {_short(s.get('description', ''))}" for s in others]
+    pick = _menu(f"{_app(stream)}:", options)
+    if pick is None:
+        return
+    index = str(stream.get("index"))
+    if pick.startswith("Play on "):
+        sink = others[options.index(pick) - len(_levels(stream))]
+        _run("pactl", "move-sink-input", index, str(sink.get("index")))
+    elif pick.endswith("%"):
+        _run("pactl", "set-sink-input-volume", index, pick)
+    else:
+        _run("pactl", "set-sink-input-mute", index, "toggle")
+
+
+def _apps_page(m: Mixer) -> None:
+    """Pick an app to change its volume or where it plays."""
+    names = {s["index"]: _short(s.get("description", "")) for s in m.outputs}
+    rows = [
+        f"{_app(s)} \u2192 {names.get(s.get('sink'), '?')}  {_level(s)}"
+        for s in m.streams
+    ]
+    choice = _menu("Apps:", rows)
+    if choice is None:
+        return
+    _app_page(m, m.streams[rows.index(choice)])
+
+
 def sound() -> None:
+    """The bar's mixer. Picking a device switches to it at once — scrolling
+    the bar already turns the volume — while the defaults keep a page for
+    mute and levels, and the apps keep theirs for moves."""
     m = mixer()
     rows, picks = mixer_rows(m)
     choice = _menu("Sound:", rows)
     if choice is None:
         return
     kind, entry = picks[rows.index(choice)]
-    index, name = str(entry.get("index")), str(entry.get("name", ""))
-    if kind == "app":
-        others = [s for s in m.outputs if s.get("index") != entry.get("sink")]
-        options = _levels(entry) + [f"Play on {_short(s.get('description', ''))}" for s in others]
-        pick = _menu(f"{_app(entry)}:", options)
-        if pick is None:
-            return
-        if pick.startswith("Play on "):
-            sink = others[options.index(pick) - len(_levels(entry))]
-            _run("pactl", "move-sink-input", index, str(sink.get("index")))
-        elif pick.endswith("%"):
-            _run("pactl", "set-sink-input-volume", index, pick)
-        else:
-            _run("pactl", "set-sink-input-mute", index, "toggle")
+    if kind == "apps":
+        _apps_page(m)
         return
-    noun, default = ("sink", m.default_out) if kind == "out" else ("source", m.default_in)
-    options = _levels(entry)
-    if name != default:
-        options.insert(0, "Make this the default")
-    pick = _menu(f"{_short(entry.get('description', ''))}:", options)
-    if pick is None:
+    default = m.default_out if kind == "out" else m.default_in
+    if str(entry.get("name", "")) != default:
+        _set_default(kind, str(entry.get("name", "")))
         return
-    if pick == "Make this the default":
-        media = "Audio/Sink" if kind == "out" else "Audio/Source"
-        node = _node_ids(media).get(name)
-        way = "output" if kind == "out" else "input"
-        if node is not None:
-            _run("omarchy", "audio", way, "set", "default", str(node), name)
-        else:
-            _run("pactl", f"set-default-{noun}", name)
-    elif pick.endswith("%"):
-        _run("pactl", f"set-{noun}-volume", name, pick)
-    else:
-        _run("pactl", f"set-{noun}-mute", name, "toggle")
+    _device_page(entry, "sink" if kind == "out" else "source")
 
 
 # The night light is hyprsunset's. Its schedule switches at the times in

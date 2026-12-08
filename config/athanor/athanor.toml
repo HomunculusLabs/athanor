@@ -21,8 +21,11 @@ description = "Dust hangs in the lamplight. A terminal hums on the desk."
 [display]
 # Screen pixels per wallpaper pixel. 0 picks 2 (3 at 4K).
 pixel_scale = 0
-# tandy, terminus, cozette, compaq, vga or mek. Applies at the next transmute.
+# tandy, terminus, cozette, compaq, vga, mek or dosage (Dosage Mono, not bundled).
+# Applies at the next transmute.
 terminal_font = "tandy"
+# vellum or dosage (Dosage Humanist, not bundled). Applies at the next transmute.
+bar_font = "vellum"
 # Draw folder, file and toolbar icons in the scheme's colours, in the font's line.
 icons = true
 # Give apps a ring with a sign or their initial too. Needs icons = true.

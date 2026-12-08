@@ -66,6 +66,14 @@ def test_page_gives_sunrise_and_sunset_for_a_place():
     assert "06:58–18:28" in text
 
 
+def test_page_never_shows_the_place():
+    nyc = (40.71, -74.01)
+    for color in (True, False):
+        text = almanac.page(date(2026, 10, 7), 3, EDT, palette.load("umber").roles, color, nyc)
+        assert "40.71" not in text and "74.01" not in text
+        assert "40.7" not in text and "74.0" not in text
+
+
 def test_work_follows_the_season():
     nyc = (40.71, -74.01)
     assert almanac.season(date(2026, 10, 7), nyc) == "Harvest and garlic"

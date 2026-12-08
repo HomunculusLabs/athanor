@@ -1,10 +1,15 @@
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from .bar import BAR_FONTS
 from .paths import config_dir
 
 DEFAULT_ROOM = "Dust hangs in the lamplight. A terminal hums on the desk."
+
+# The character is written into the lock screen and the greeter, one line each.
+CHARACTER_LEN = 64
 
 
 class TerminalFont(NamedTuple):
@@ -16,6 +21,9 @@ class TerminalFont(NamedTuple):
     italic: str | None = None
     # A second face for what the first doesn't draw, as foot's "Family:pixelsize=N".
     fallback: str | None = None
+    # Use the face's own box drawing and shades, where they fill the cell; foot draws
+    # its own otherwise.
+    own_boxes: bool = False
 
 
 TERMINAL_FONTS = {
@@ -26,6 +34,10 @@ TERMINAL_FONTS = {
     "vga": TerminalFont("PxPlus IBM VGA 8x16", 16),
     # MEK Mono has no Nerd Font icons; JetBrains Mono fills them in.
     "mek": TerminalFont("MEK Mono", 22, fallback="JetBrainsMono Nerd Font:pixelsize=20"),
+    # Sold by MEK.txt and not bundled. Sharp only at multiples of 12px, with no icons either.
+    "dosage": TerminalFont(
+        "Dosage Mono", 24, fallback="JetBrainsMono Nerd Font:pixelsize=22", own_boxes=True
+    ),
 }
 
 
@@ -40,6 +52,7 @@ class Config:
     exits: dict[str, str] = field(default_factory=dict)
     pixel_scale: int = 0
     terminal_font: str = "tandy"
+    bar_font: str = "vellum"
     tarot_on_login: bool = True
     stages: bool = False
     icons: bool = True
@@ -50,6 +63,12 @@ class Config:
     words: dict[str, str] = field(default_factory=dict)
     boot_scheme: str = "umber"
     boot_autologin: bool = False
+
+
+def _line(value: object) -> str:
+    """One short line: no control characters or line breaks, at most CHARACTER_LEN."""
+    text = "".join(c for c in str(value) if unicodedata.category(c) not in ("Cc", "Zl", "Zp"))
+    return text.strip()[:CHARACTER_LEN]
 
 
 def load() -> Config:
@@ -66,16 +85,20 @@ def load() -> Config:
     font = str(display.get("terminal_font", Config.terminal_font)).lower()
     if font not in TERMINAL_FONTS:
         font = Config.terminal_font
+    bar_font = str(display.get("bar_font", Config.bar_font)).lower()
+    if bar_font not in BAR_FONTS:
+        bar_font = Config.bar_font
     return Config(
         place=(float(lat), float(lon)) if lat is not None and lon is not None else None,
-        name=str(character.get("name", "")),
-        title=character.get("title", Config.title),
-        race=str(character.get("race", "")),
+        name=_line(character.get("name", "")),
+        title=_line(character.get("title", Config.title)),
+        race=_line(character.get("race", "")),
         room_name=room.get("name", Config.room_name),
         room_description=room.get("description", DEFAULT_ROOM),
         exits=dict(room.get("exits", {})),
         pixel_scale=int(display.get("pixel_scale", 0)),
         terminal_font=font,
+        bar_font=bar_font,
         tarot_on_login=bool(raw.get("tarot", {}).get("on_login", True)),
         stages=bool(raw.get("transmute", {}).get("stages", False)),
         icons=bool(display.get("icons", True)),

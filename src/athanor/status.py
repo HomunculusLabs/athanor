@@ -163,8 +163,9 @@ def wants_redraw(chunk: bytes) -> bool:
 
 
 def waybar(interval: float = 2.0) -> None:
-    from . import transmute
+    from . import bar, config, transmute
 
+    face = bar.BAR_FONTS[config.load().bar_font]
     cpu = Cpu()
     cpu.percent()
     sock = hypr.events()
@@ -172,7 +173,7 @@ def waybar(interval: float = 2.0) -> None:
 
     def emit(r: Reading) -> None:
         scheme = palette.load(transmute.saved_scheme())
-        text = markup(r, scheme.roles, palette.bar_hues(scheme))
+        text = bar.figures(markup(r, scheme.roles, palette.bar_hues(scheme)), face)
         out = {"text": text, "class": classes(r), "tooltip": TOOLTIP}
         sys.stdout.write(json.dumps(out) + "\n")
         sys.stdout.flush()

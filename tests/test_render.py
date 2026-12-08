@@ -21,6 +21,12 @@ def test_variant_on_non_color_is_an_error():
         render.render("{{ w.hex }}", {"w": "1920"})
 
 
+@pytest.mark.parametrize("value", ["a\nlabel {", "a\rb"])
+def test_a_token_cannot_span_lines(value):
+    with pytest.raises(ValueError):
+        render.render("text = @ {{ name }}, speak the word:", {"name": value})
+
+
 @pytest.mark.parametrize("name", palette.SCHEMES)
 def test_every_template_renders(tmp_path, name):
     scheme = palette.load(name)
@@ -172,3 +178,13 @@ def test_mek_brings_its_icon_fallback(tmp_path):
     render.render_tree(tmp_path / "out", toks)
     foot = (tmp_path / "out/foot/foot.ini").read_text()
     assert "font=MEK Mono:pixelsize=22,JetBrainsMono Nerd Font:pixelsize=20\n" in foot
+    assert "box-drawings-uses-font-glyphs=no\n" in foot
+
+
+def test_dosage_draws_its_own_boxes(tmp_path):
+    scheme = palette.load("umber")
+    toks = transmute.tokens(scheme, (1920, 1080), None, tmp_path / "s.png", "x", "dosage")
+    render.render_tree(tmp_path / "out", toks)
+    foot = (tmp_path / "out/foot/foot.ini").read_text()
+    assert "font=Dosage Mono:pixelsize=24,JetBrainsMono Nerd Font:pixelsize=22\n" in foot
+    assert "box-drawings-uses-font-glyphs=yes\n" in foot

@@ -16,6 +16,7 @@ from . import (
     agents,
     almanac,
     ansi,
+    bar,
     config,
     guide,
     hypr,
@@ -217,7 +218,8 @@ def _announce(here: moon.Constellation) -> None:
 
 def cmd_pick(args) -> None:
     if args.what == "light":
-        print(pick.light_line(transmute.saved_scheme()))
+        face = bar.BAR_FONTS[config.load().bar_font]
+        print(bar.figures(pick.light_line(transmute.saved_scheme()), face))
         return
     {
         "bluetooth": pick.bluetooth,
@@ -336,6 +338,7 @@ def cmd_hour(args) -> None:
             # glance, the rest of the almanac in the tooltip.
             moon_text, moon_tip = _moon_lines(now, brief=True)
             text = _bar_markup(now, cfg) + "   " + moon_text
+            text = bar.figures(text, bar.BAR_FONTS[cfg.bar_font])
             tip = "\n".join(lines[k] for k in ("ruler", "trump", "sun", "card"))
             tip += "\n\n" + moon_tip
             _announce(moon.constellation(now.astimezone(UTC)))

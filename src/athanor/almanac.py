@@ -339,8 +339,7 @@ def page(first, count: int, tz, roles: dict[str, str], color: bool = True, place
         "",
         "  " + c("THE ALMANAC OF THE ATHANOR", "active", True),
         "  "
-        + c(f"the Moon among the stars, after Maria Thun   \u00b7   {season(first, place)}", "dim")
-        + (c(f"   \u00b7   at {place[0]:.2f}, {place[1]:.2f}", "dim") if place else ""),
+        + c(f"the Moon among the stars, after Maria Thun   \u00b7   {season(first, place)}", "dim"),
         "",
     ]
     last_month = None

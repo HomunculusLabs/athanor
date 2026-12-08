@@ -40,7 +40,7 @@
     "tooltip-format": "Brightness. Scroll to change, click for the night light or a level,\nright-click to turn the night light on or off until its next scheduled change."
   },
   "wireplumber": {
-    "format": "<span foreground='{{ bar_teal }}'>♪</span> {volume}%",
+    "format": "<span foreground='{{ bar_teal }}'>♪</span> {{ fig }}{volume}{{ unfig }}%",
     "format-muted": "♪ mute",
     "scroll-step": 5,
     "align": 0.5,
@@ -53,7 +53,7 @@
     "format": "<span font_desc='Athanor 32px' fallback='false' foreground='{{ bar_blue }}'>ᛒ</span> on",
     "format-off": "<span font_desc='Athanor 32px' fallback='false'>ᛒ</span> off",
     "format-disabled": "<span font_desc='Athanor 32px' fallback='false'>ᛒ</span> off",
-    "format-connected": "<span font_desc='Athanor 32px' fallback='false' foreground='{{ bar_blue }}'>ᛒ</span> {num_connections}",
+    "format-connected": "<span font_desc='Athanor 32px' fallback='false' foreground='{{ bar_blue }}'>ᛒ</span> {{ fig }}{num_connections}{{ unfig }}",
     "tooltip-format": "Bluetooth {status}\nClick for devices.",
     "tooltip-format-connected": "{device_enumerate}\nClick for devices.",
     "tooltip-format-enumerate-connected": "{device_alias}",

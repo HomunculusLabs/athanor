@@ -15,6 +15,10 @@ def render(text: str, tokens: dict[str, str]) -> str:
         if name not in tokens:
             raise KeyError(f"template token {name!r} has no value")
         value = str(tokens[name])
+        # Every token sits inside one line of some config; a newline would let a
+        # value start a block of its own (a hyprlock label running a command).
+        if "\n" in value or "\r" in value:
+            raise ValueError(f"token {name!r} spans more than one line")
         if variant is None:
             return value
         if not HEX.fullmatch(value):

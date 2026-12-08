@@ -10,7 +10,7 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
-from . import config, cursor, gtk, hypr, icons, palette, sigil, sky, stages, tarot, wall
+from . import bar, config, cursor, gtk, hypr, icons, palette, sigil, sky, stages, tarot, wall
 from .paths import cache_dir, current_dir, runtime_dir, state_dir, write_atomic
 from .render import render_tree
 
@@ -189,9 +189,13 @@ def tokens(
     fingerprint: str,
     font: str = config.Config.terminal_font,
     name: str = "",
+    bar_font: str = config.Config.bar_font,
 ) -> dict[str, str]:
     w, h = size
     face = config.TERMINAL_FONTS[font]
+    strip = bar.BAR_FONTS[bar_font]
+    bar_rogue, bar_sky = strip.sides()
+    fig, unfig = strip.span()
     layout = lock_layout(size, walls.lock_panel_x if walls else 0, walls.scale if walls else 2)
     return {
         **scheme.colors(),
@@ -215,9 +219,19 @@ def tokens(
         "beside_x": str(layout["lock_x"] + 88 + 16),
         "bin": str(Path.home() / ".local/bin/athanor"),
         "card_png": str(cache_dir() / "tarot-day.png"),
+        "bar_families": strip.families,
+        "bar_rogue_w": str(bar_rogue),
+        "bar_brightness_w": str(strip.brightness),
+        "bar_sound_w": str(strip.sound),
+        "bar_bluetooth_w": str(strip.bluetooth),
+        "bar_well_w": str(strip.well),
+        "bar_sky_w": str(bar_sky),
+        "fig": fig,
+        "unfig": unfig,
         "term_font": face.family,
         "term_px": str(face.px),
         "term_fallback": f",{face.fallback}" if face.fallback else "",
+        "term_own_boxes": "yes" if face.own_boxes else "no",
         "term_font_bold": f"{face.bold}:pixelsize={face.px}"
         if face.bold
         else f"{face.family}:pixelsize={face.px}:weight=bold",
@@ -252,7 +266,9 @@ def apply(
         layout = {**lock_layout(size, walls.lock_panel_x, walls.scale), "scale": walls.scale}
         write_atomic(_layout_state(), json.dumps(layout))
         card_of_day_png(scheme, layout)
-    toks = tokens(scheme, size, walls, sigil_png, fingerprint, cfg.terminal_font, cfg.name)
+    toks = tokens(
+        scheme, size, walls, sigil_png, fingerprint, cfg.terminal_font, cfg.name, cfg.bar_font
+    )
     render_tree(current_dir(), toks)
     write_atomic(state_dir() / "scheme", scheme.name + "\n")
     cursor.render(scheme)

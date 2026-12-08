@@ -1,4 +1,6 @@
 import json
+import re
+import time
 from datetime import UTC, datetime, timedelta
 
 from athanor import agents, palette
@@ -160,6 +162,81 @@ def test_zai_record_from_quota_answer():
     assert rec["limits"][0]["resetsAt"].startswith("2026-10-08")
 
 
+def _reserve(tmp_path, limits, problem=""):
+    record = {
+        "updatedAt": "2026-10-08T12:00:00+00:00",
+        "accounts": [{"label": "Account 2", "tier": "max", "limits": limits, "problem": problem}],
+    }
+    (tmp_path / agents.RESERVE).write_text(json.dumps(record))
+    return agents.reserves(tmp_path)
+
+
+ROOMY = [
+    {"label": "Session (5-hour)", "percent": 0.1, "resetsAt": None},
+    {"label": "Weekly (7-day)", "percent": 0.4, "resetsAt": None},
+]
+
+
+def _cells(text, color):
+    return re.findall(rf'<span foreground="{color}">([▰▱]*)</span>', text)
+
+
+def test_lower_account_is_the_shield_over_the_higher_health(tmp_path):
+    # This account has 70% of its week left, the reserve 60%: health 7, shield 6.
+    reserve = _reserve(tmp_path, ROOMY)
+    record(tmp_path, "claude", [{"label": "Weekly (7-day)", "percent": 0.3}])
+    colors = agents.colors(palette.load("umber"))
+    plan = agents.load(tmp_path)[0]
+    text, classes = agents.markup_one(plan, None, colors, NOW, reserve)
+    assert classes == ["shielded"]
+    assert _cells(text, colors["shield"]) == ["▰" * 6]
+    assert _cells(text, colors["energy.claude"])[-1] == "▰"
+    assert "Mercury: Account 2 Max" in agents.tooltip([plan], NOW, reserve=reserve)
+
+    # Swapped: the reserve is fuller, so it becomes the health.
+    record(tmp_path, "claude", [{"label": "Weekly (7-day)", "percent": 0.8}])
+    text, _ = agents.markup_one(agents.load(tmp_path)[0], None, colors, NOW, reserve)
+    assert _cells(text, colors["shield"]) == ["▰" * 2]
+    assert _cells(text, colors["energy.claude"])[-1] == "▰" * 4
+
+
+def test_no_shield_when_one_account_is_spent(tmp_path):
+    spent = [ROOMY[0], {**ROOMY[1], "percent": 1.0}]
+    record(tmp_path, "claude", [{"label": "Weekly (7-day)", "percent": 0.3}])
+    colors = agents.colors(palette.load("umber"))
+    plan = agents.load(tmp_path)[0]
+    for reserve in (_reserve(tmp_path, spent), _reserve(tmp_path, [], "sign-in expired"), []):
+        text, classes = agents.markup_one(plan, None, colors, NOW, reserve)
+        assert classes == [] and _cells(text, colors["shield"]) in ([], [""])
+        assert _cells(text, colors["energy.claude"])[-1] == "▰" * 7
+
+
+def test_claude_usage_buckets():
+    usage = {
+        "five_hour": {"utilization": 7.0, "resets_at": "2026-11-04T21:29:59+00:00"},
+        "seven_day": {"utilization": 100.0, "resets_at": None},
+        "extra_usage": None,
+    }
+    limits = agents._claude_limits(usage)
+    assert [(lim["label"], lim["percent"]) for lim in limits] == [
+        ("Session (5-hour)", 0.07),
+        ("Weekly (7-day)", 1.0),
+    ]
+
+
+def test_zai_weekly_window_by_unit():
+    answer = {
+        "limits": [
+            {"type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 40},
+            {"type": "TIME_LIMIT", "unit": 5, "percentage": 1},
+            {"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 27},
+        ]
+    }
+    rec = agents.zai_record(answer, NOW)
+    labels = [lim["label"] for lim in rec["limits"]]
+    assert labels == ["Session (5-hour)", "Weekly (7-day)", "MCP calls (month)"]
+
+
 def test_zai_burns_up_and_never_warns(tmp_path):
     rec = agents.zai_record(ZAI_ANSWER, NOW)
     rec["limits"][0]["percent"] = 0.95  # nearly all burnt: the goal, not a problem
@@ -191,3 +268,71 @@ def test_energy_hues_are_orange_blue_green():
     assert b > g > r
     r, g, b = palette.rgb(colors["energy.zai"])
     assert g > r and g > b
+
+
+def _hermes(home, expires_ms):
+    (home / ".hermes").mkdir(parents=True, exist_ok=True)
+    (home / ".claude").mkdir(exist_ok=True)
+    pool = [
+        {"id": "a1", "label": "account 1", "access_token": "t1", "expires_at_ms": expires_ms},
+        {"id": "cc", "label": "claude_code", "source": "claude_code"},
+        {"id": "a2", "label": "account 2", "access_token": "t2", "expires_at_ms": expires_ms},
+    ]
+    (home / ".hermes/auth.json").write_text(json.dumps({"credential_pool": {"anthropic": pool}}))
+    (home / ".claude/.credentials.json").write_text(
+        json.dumps({"claudeAiOauth": {"accessToken": "own"}})
+    )
+
+
+def _fake_claude(monkeypatch, calls):
+    uuids = {"own": "u1", "t1": "u1", "t2": "u2", "t2b": "u2"}
+
+    def get(path, token):
+        calls.append((path, token))
+        if path == "profile":
+            return {
+                "account": {"uuid": uuids[token]},
+                "organization": {"organization_type": "claude_max"},
+            }
+        return {"seven_day": {"utilization": 40.0, "resets_at": None}}
+
+    monkeypatch.setattr(agents, "_claude_get", get)
+
+
+def test_reserve_skips_the_wells_own_account(tmp_path, monkeypatch):
+    monkeypatch.setattr(agents.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    _hermes(tmp_path, (time.time() + 3600) * 1000)
+    calls = []
+    _fake_claude(monkeypatch, calls)
+    agents.collect_reserve(tmp_path)
+    (account,) = agents.reserves(tmp_path)
+    assert account.name == "Account 2" and account.tier == "Max"
+    assert account.limits[0].percent == 0.4
+    # Next time the accounts are known: only the usage is asked for.
+    calls.clear()
+    agents.collect_reserve(tmp_path)
+    assert ("usage", "t1") not in calls and ("profile", "t2") not in calls
+
+
+def test_reserve_token_near_expiry_is_renewed_by_hermes(tmp_path, monkeypatch):
+    monkeypatch.setattr(agents.Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    _hermes(tmp_path, (time.time() + 60) * 1000)
+    calls = []
+    _fake_claude(monkeypatch, calls)
+    ran = []
+
+    def hermes_refresh(argv, **kwargs):
+        ran.append(argv[-1])
+        auth = json.loads((tmp_path / ".hermes/auth.json").read_text())
+        for cred in auth["credential_pool"]["anthropic"]:
+            if cred["id"] == argv[-1] and cred["id"] == "a2":
+                cred.update(access_token="t2b", expires_at_ms=(time.time() + 28800) * 1000)
+        (tmp_path / ".hermes/auth.json").write_text(json.dumps(auth))
+
+    monkeypatch.setattr(agents.shutil, "which", lambda name: "/usr/bin/hermes")
+    monkeypatch.setattr(agents.subprocess, "run", hermes_refresh)
+    agents.collect_reserve(tmp_path)
+    assert "a2" in ran and ("usage", "t2b") in calls
+    assert agents.reserves(tmp_path)[0].limits

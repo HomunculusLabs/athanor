@@ -33,6 +33,16 @@ def test_the_character_can_be_named(tmp_path, monkeypatch):
     assert (cfg.name, cfg.title, cfg.race) == ("Prospero", "the Magus", "Arch Linux")
 
 
+def test_the_character_is_one_short_line(tmp_path, monkeypatch):
+    text = (
+        '[character]\nname = "Pros\\npero\\r\\u0000\\u2028"\n'
+        'title = "the\\tMagus"\nrace = "' + "x" * 200 + '"\n'
+    )
+    cfg = _load(tmp_path, monkeypatch, text)
+    assert (cfg.name, cfg.title) == ("Prospero", "theMagus")
+    assert cfg.race == "x" * config.CHARACTER_LEN
+
+
 def test_autologin_is_off_unless_asked_for(tmp_path, monkeypatch):
     assert not _load(tmp_path, monkeypatch, "").boot_autologin
 

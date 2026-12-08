@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import palette
+from . import bar, config, palette
 from .paths import state_dir, write_atomic
 
 # Which records to show, in order, and the name each gets on the bar.
@@ -35,6 +35,12 @@ BURN = frozenset({"zai"})
 STALE = 300  # seconds before the limits are refreshed
 ZAI_STALE = 60  # one cheap request, so the burn can be watched more closely
 ZAI_QUOTA = "https://api.z.ai/api/monitor/usage/quota/limit"
+ZAI_WEEKS = 6  # quota/limit's window unit: 3 = hours, 5 = months, 6 = weeks
+# Other Claude accounts (Hermes's sign-ins) are a reserve, shown in the Claude
+# well as a shield over its health.
+CLAUDE_API = "https://api.anthropic.com/api/oauth"
+RESERVE = ".athanor-claude-reserve.json"
+RENEW_EARLY = 600  # seconds before a reserve token runs out to have Hermes renew it
 WARN = 0.5  # spent before a model's own weekly limit joins the bar
 
 
@@ -135,6 +141,36 @@ def load(root: Path | None = None) -> list[Plan]:
     return plans
 
 
+def reserves(root: Path | None = None) -> list[Plan]:
+    """The other Claude accounts, as plans of their own."""
+    data = _read((root or usage_dir()) / RESERVE) or {}
+    plans = []
+    for account in data.get("accounts") or ():
+        limits = tuple(
+            Limit(str(entry["label"]), float(entry["percent"]), _when(entry.get("resetsAt")))
+            for entry in account.get("limits") or ()
+        )
+        problem = str(account.get("problem") or "")
+        if not problem and not limits:
+            problem = "no limits"
+        name = str(account.get("label") or "Claude")
+        tier = _tier(account.get("tier"))
+        plans.append(Plan("claude", name, tier, limits, problem, _when(data.get("updatedAt"))))
+    return plans
+
+
+def reserve_left(reserve: list[Plan], short: str) -> float | None:
+    """What is left in the reserve's matching pool (the fullest account's)."""
+    found = [
+        max(0.0, 1 - lim.percent)
+        for plan in reserve
+        if not plan.problem
+        for lim in plan.limits
+        if lim.short == short
+    ]
+    return max(found) if found else None
+
+
 def until(moment: datetime | None, now: datetime) -> str:
     if moment is None:
         return ""
@@ -207,6 +243,7 @@ def colors(scheme) -> dict[str, str]:
     for agent, kind in ENERGIES.items():
         out[f"energy.{agent}"] = hue(scheme, kind.hues)
     out["energy"] = hue(scheme, OTHER.hues)
+    out["shield"] = palette.bar_hues(scheme)["bar_silver"]
     return out
 
 
@@ -234,8 +271,16 @@ def chosen(plan: Plan, choice: str | None) -> Limit | None:
 
 
 def markup_one(
-    plan: Plan, choice: str | None, colors: dict[str, str], now: datetime
+    plan: Plan,
+    choice: str | None,
+    colors: dict[str, str],
+    now: datetime,
+    reserve: list[Plan] | None = None,
 ) -> tuple[str, list[str]]:
+    """One well. With a `reserve` (Claude's other accounts), both accounts
+    share the meter like a game's health and shield: the fuller one is the
+    health, lit in the well's colour, and the emptier one the shield, laid
+    over the first cells in the shield's colour."""
     dim = colors["dim"]
     own = colors.get(f"energy.{plan.id}", colors.get("energy", colors["fg"]))
 
@@ -259,11 +304,16 @@ def markup_one(
     bits = [_sigil(energy(plan.id).sigil, own)]
     if lim is None:
         bits.append(_paint("unread", dim))
-    else:
-        left = max(0.0, 1 - lim.percent)
-        full, spent = meter(left)
-        bits.append(_paint(full, own) + _paint(spent, dim))
-    return "  ".join(bits), []
+        return "  ".join(bits), []
+    left = max(0.0, 1 - lim.percent)
+    other = reserve_left(reserve or [], lim.short)
+    health, shield = (left, 0.0) if other is None else (max(left, other), min(left, other))
+    full, spent = meter(health)
+    guard = min(len(full), len(meter(shield)[0]))
+    bits.append(
+        _paint(full[:guard], colors["shield"]) + _paint(full[guard:], own) + _paint(spent, dim)
+    )
+    return "  ".join(bits), ["shielded"] if guard else []
 
 
 def markup(plans: list[Plan], colors: dict[str, str], now: datetime) -> tuple[str, list[str]]:
@@ -272,12 +322,23 @@ def markup(plans: list[Plan], colors: dict[str, str], now: datetime) -> tuple[st
     return "   ".join(parts), []
 
 
-def tooltip(plans: list[Plan], now: datetime, picks: dict[str, str] | None = None) -> str:
+def tooltip(
+    plans: list[Plan],
+    now: datetime,
+    picks: dict[str, str] | None = None,
+    reserve: list[Plan] | None = None,
+) -> str:
     """Every pool with its numbers; ▸ marks the one on the bar where there is a choice."""
     lines = []
+    if any(plan.id == "claude" for plan in plans) and reserve:
+        # The reserve accounts follow Claude's own, under the shield's name.
+        plans = [
+            *plans,
+            *(Plan("shield", r.name, r.tier, r.limits, r.problem, r.updated) for r in reserve),
+        ]
     for plan in plans:
         on_show = chosen(plan, (picks or {}).get(plan.id)) if len(pools(plan)) > 1 else None
-        kind = energy(plan.id)
+        kind = energy("claude" if plan.id == "shield" else plan.id)
         head = f"{kind.name}: {plan.name} {plan.tier}".strip()
         if plan.problem:
             head += f"  ({plan.problem})"
@@ -328,10 +389,15 @@ def toggle(agent: str, root: Path | None = None, path: Path | None = None) -> st
 
 
 def zai_key() -> str:
-    """The z.ai key: $ZAI_API_KEY, else the one opencode's z.ai provider uses."""
+    """The z.ai key: $ZAI_API_KEY, else Hermes's z.ai credential, else opencode's."""
     key = os.environ.get("ZAI_API_KEY", "")
     if key:
         return key
+    auth = _read(Path.home() / ".hermes/auth.json") or {}
+    pool = (auth.get("credential_pool") or {}).get("zai") or []
+    for cred in sorted(pool, key=lambda c: c.get("priority") or 0):
+        if cred.get("access_token"):
+            return str(cred["access_token"])
     config = _read(Path.home() / ".config/opencode/opencode.json") or {}
     provider = (config.get("provider") or {}).get("zai-coding-plan") or {}
     return str((provider.get("options") or {}).get("apiKey") or "")
@@ -348,7 +414,9 @@ def zai_record(data: dict, now: datetime) -> dict:
     limits = []
     for entry in data.get("limits") or ():
         kind = entry.get("type")
-        if kind == "TOKENS_LIMIT":
+        if kind == "TOKENS_LIMIT" and entry.get("unit") == ZAI_WEEKS:
+            label = "Weekly (7-day)"
+        elif kind == "TOKENS_LIMIT":
             label = "Session (5-hour)"
         elif kind == "TIME_LIMIT":
             label = "MCP calls (month)"
@@ -363,7 +431,8 @@ def zai_record(data: dict, now: datetime) -> dict:
                 "resetsAt": _zai_ms(entry.get("nextResetTime")),
             }
         )
-    limits.sort(key=lambda lim: lim["label"] != "Session (5-hour)")
+    order = ("Session (5-hour)", "Weekly (7-day)")
+    limits.sort(key=lambda lim: order.index(lim["label"]) if lim["label"] in order else 2)
     return {
         "schemaVersion": 1,
         "id": "zai",
@@ -392,21 +461,133 @@ def collect_zai(root: Path) -> None:
             body = json.loads(answer.read())
     except (OSError, ValueError):
         return  # keep the last record; the next round tries again
+    if isinstance(body, dict) and body.get("success") is False:
+        # A revoked key answers 200 with code 1000; say so rather than
+        # leaving the last good reading up as if it were current.
+        record = {**zai_record({}, now), "ready": False, "usageStatusText": "z.ai key rejected"}
+        write_atomic(root / "zai.json", json.dumps(record))
+        return
     if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
         return
     write_atomic(root / "zai.json", json.dumps(zai_record(body["data"], now)))
 
 
-def refresh_zai(root: Path, force: bool = False) -> None:
-    """Fetch the z.ai quota in the background, at most one fetch at a time."""
+def _claude_get(path: str, token: str) -> dict | None:
+    request = urllib.request.Request(
+        f"{CLAUDE_API}/{path}",
+        headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            body = json.loads(answer.read())
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _claude_limits(usage: dict) -> list[dict]:
+    limits = []
+    for key, label in (("five_hour", "Session (5-hour)"), ("seven_day", "Weekly (7-day)")):
+        bucket = usage.get(key)
+        if isinstance(bucket, dict) and isinstance(bucket.get("utilization"), (int, float)):
+            limits.append(
+                {
+                    "label": label,
+                    "percent": bucket["utilization"] / 100,
+                    "resetsAt": bucket.get("resets_at"),
+                }
+            )
+    return limits
+
+
+def _hermes_pool() -> list[dict]:
+    auth = _read(Path.home() / ".hermes/auth.json") or {}
+    pool = (auth.get("credential_pool") or {}).get("anthropic") or []
+    # Hermes's own sign-ins; its claude_code row is Claude Code's, the well.
+    return [c for c in pool if c.get("access_token") and c.get("source") != "claude_code"]
+
+
+def _hermes_renew(cred: dict) -> dict | None:
+    """Have Hermes refresh a sign-in whose token is (nearly) out, and reread it.
+
+    Hermes only renews a token when it uses the account, so an idle one runs
+    out. Refresh tokens work once, so the refresh must be Hermes's own, under
+    its lock, or the two would log each other out.
+    """
+    if float(cred.get("expires_at_ms") or 0) / 1000 - time.time() > RENEW_EARLY:
+        return cred
+    hermes = shutil.which("hermes")
+    if not hermes:
+        return None
+    try:
+        subprocess.run(
+            [hermes, "auth", "refresh", "anthropic", str(cred.get("id"))],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=90,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return next((c for c in _hermes_pool() if c.get("id") == cred.get("id")), None)
+
+
+def collect_reserve(root: Path) -> None:
+    """Read the other Claude accounts' limits from their Hermes sign-ins.
+
+    Which account each sign-in belongs to is remembered, so the one Claude
+    Code is signed into (the well itself) is skipped without asking again.
+    On a passing failure the last reading stays.
+    """
+    ids_path = state_dir() / "claude-accounts.json"
+    ids = _read(ids_path) or {}
+    own = _read(Path.home() / ".claude/.credentials.json") or {}
+    own_token = str((own.get("claudeAiOauth") or {}).get("accessToken") or "")
+    profile = _claude_get("profile", own_token) if own_token else None
+    own_uuid = ((profile or {}).get("account") or {}).get("uuid") or ids.get("claude_code")
+    if own_uuid is None:
+        return  # can't yet tell the well's account from the reserve
+    ids["claude_code"] = own_uuid
+    accounts = []
+    for cred in _hermes_pool():
+        key = str(cred.get("id"))
+        if ids.get(key) == own_uuid:
+            continue
+        label = str(cred.get("label") or "Claude").title()
+        cred = _hermes_renew(cred)
+        if cred is None:
+            accounts.append({"label": label, "problem": "Hermes couldn't renew the sign-in"})
+            continue
+        token = str(cred["access_token"])
+        if key not in ids:
+            profile = _claude_get("profile", token)
+            if profile is None:
+                return
+            ids[key] = (profile.get("account") or {}).get("uuid")
+            ids[f"{key}.tier"] = (profile.get("organization") or {}).get("organization_type")
+            if ids[key] == own_uuid:
+                continue
+        usage = _claude_get("usage", token)
+        if usage is None:
+            return
+        tier = str(ids.get(f"{key}.tier") or "").removeprefix("claude_")
+        accounts.append({"label": label, "tier": tier, "limits": _claude_limits(usage)})
+    write_atomic(ids_path, json.dumps(ids))
+    record = {"updatedAt": datetime.now(UTC).isoformat(), "accounts": accounts}
+    write_atomic(root / RESERVE, json.dumps(record))
+
+
+def _background(root: Path, name: str, stale: float, collect, force: bool) -> None:
+    """Run a collector on a thread when its record is stale, one run at a time."""
     if not force:
         try:
-            if time.time() - (root / "zai.json").stat().st_mtime < ZAI_STALE:
+            if time.time() - (root / name).stat().st_mtime < stale:
                 return
         except OSError:
             pass
     root.mkdir(parents=True, exist_ok=True)
-    lock = open(root / ".athanor-zai.lock", "w")  # noqa: SIM115 - the thread closes it
+    stem = Path(name).stem.removeprefix(".athanor-")
+    lock = open(root / f".athanor-{stem}.lock", "w")  # noqa: SIM115 - the thread closes it
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -415,10 +596,20 @@ def refresh_zai(root: Path, force: bool = False) -> None:
 
     def run() -> None:
         with lock:
-            collect_zai(root)
+            collect(root)
 
     # Not a daemon: a one-shot `agents --refresh` waits for the fetch to land.
-    threading.Thread(target=run, name="zai-quota").start()
+    threading.Thread(target=run, name=name).start()
+
+
+def refresh_zai(root: Path, force: bool = False) -> None:
+    """Fetch the z.ai quota in the background, at most one fetch at a time."""
+    _background(root, "zai.json", ZAI_STALE, collect_zai, force)
+
+
+def refresh_reserve(root: Path, force: bool = False) -> None:
+    """Fetch the reserve Claude accounts' limits in the background."""
+    _background(root, RESERVE, STALE, collect_reserve, force)
 
 
 _running: list[subprocess.Popen] = []
@@ -427,6 +618,7 @@ _running: list[subprocess.Popen] = []
 def refresh(root: Path, force: bool = False) -> None:
     """Ask the collectors for fresh limits, at most one run of each at a time."""
     refresh_zai(root, force)
+    refresh_reserve(root, force)
     # Reap finished runs so they don't linger as zombies under the bar.
     _running[:] = [p for p in _running if p.poll() is None]
     updater = shutil.which("omarchy-agent-usage-update")
@@ -461,6 +653,7 @@ def refresh(root: Path, force: bool = False) -> None:
 
 def waybar(colors_for, only: str | None = None, interval: float = 30.0) -> None:
     """Print a Waybar line for one agent (or all), again on a click or every interval."""
+    face = bar.BAR_FONTS[config.load().bar_font]
     root = usage_dir()
     picks = _choices_path()
     last_pick = None
@@ -476,13 +669,21 @@ def waybar(colors_for, only: str | None = None, interval: float = 30.0) -> None:
             refresh(root)
             now = datetime.now(UTC)
             plans = [p for p in load(root) if only is None or p.id == only]
+            reserve = reserves(root)
             if only is None:
                 text, classes = markup(plans, colors_for(), now)
             else:
                 text, classes = ("", [])
+                shield = reserve if only == "claude" else None
                 if plans:
-                    text, classes = markup_one(plans[0], choices().get(only), colors_for(), now)
-            out = {"text": text, "class": classes, "tooltip": tooltip(plans, now, choices())}
+                    text, classes = markup_one(
+                        plans[0], choices().get(only), colors_for(), now, shield
+                    )
+            out = {
+                "text": bar.cells(text, face),
+                "class": classes,
+                "tooltip": tooltip(plans, now, choices(), reserve),
+            }
             sys.stdout.write(json.dumps(out) + "\n")
             sys.stdout.flush()
         # A click writes the pick file; looking for it twice a second costs nothing.
@@ -491,4 +692,4 @@ def waybar(colors_for, only: str | None = None, interval: float = 30.0) -> None:
 
 def plain() -> str:
     now = datetime.now(UTC)
-    return tooltip(load(), now)
+    return tooltip(load(), now, reserve=reserves())

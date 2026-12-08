@@ -7,6 +7,7 @@ not the hour's: the machine starts in the dark as often as not, so umber unless
 """
 
 import getpass
+import json
 import shutil
 import socket
 import subprocess
@@ -175,6 +176,11 @@ def _ordinal(n: int) -> str:
     return "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
 
 
+def greeter_strings(**values: str) -> dict[str, str]:
+    """QML string literals, quotes included, for the greeter's text from outside."""
+    return {k: json.dumps(v) for k, v in values.items()}
+
+
 def stage(scheme_name: str | None = None, size: tuple[int, int] | None = None, log=print) -> Path:
     from ..transmute import MARGIN, TEXT_COLUMN, lock_layout, screen_size
 
@@ -248,11 +254,13 @@ def stage(scheme_name: str | None = None, size: tuple[int, int] | None = None, l
             _source("greeter.qml"),
             {
                 **toks,
-                "user": user,
-                "name": cfg.name or user,
-                "title": cfg.title,
-                "host": socket.gethostname(),
-                "fingerprint": fingerprint if len(fingerprint) <= 24 else fingerprint[:23] + "…",
+                **greeter_strings(
+                    user=user,
+                    name=cfg.name or user,
+                    title=cfg.title,
+                    host=socket.gethostname(),
+                    fingerprint=fingerprint if len(fingerprint) <= 24 else fingerprint[:23] + "…",
+                ),
                 "margin": str(MARGIN),
                 "text_w": str(TEXT_COLUMN),
             },

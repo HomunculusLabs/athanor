@@ -129,11 +129,15 @@ command = "$WRAPPER"
 user = "greeter"
 EOF
   # [boot] autologin: greetd starts the session once per boot, straight after the disk is
-  # unlocked; logging out lands on the greeter.
-  local auto
+  # unlocked; logging out lands on the greeter. The file is user-writable, so only the
+  # owner (a regular account, never root) may be logged in this way.
+  local auto uid
   auto=$(cat "$SRC/autologin" 2>/dev/null || true)
   if [[ -n $auto ]]; then
-    getent passwd "$auto" >/dev/null || { echo "athanor-system: autologin user $auto does not exist" >&2; exit 1; }
+    [[ $auto == "$OWNER" ]] || { echo "athanor-system: autologin user $auto is not $OWNER, who ran this" >&2; exit 1; }
+    uid=$(getent passwd "$auto" | cut -d: -f3 || true)
+    [[ $uid =~ ^[0-9]+$ ]] || { echo "athanor-system: autologin user $auto does not exist" >&2; exit 1; }
+    ((uid >= 1000)) || { echo "athanor-system: autologin user $auto is a system account (uid $uid)" >&2; exit 1; }
     cat >> /etc/greetd/config.toml <<EOF
 
 [initial_session]

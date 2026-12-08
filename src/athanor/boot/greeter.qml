@@ -9,7 +9,7 @@ import Quickshell.Services.Greetd
 ShellRoot {
   id: shell
 
-  readonly property string user: "{{ user }}"
+  readonly property string user: {{ user }}
   readonly property var command: ["uwsm", "start", "-e", "-D", "Hyprland", "hyprland.desktop"]
 
   readonly property color bg: "{{ bg }}"
@@ -97,14 +97,14 @@ ShellRoot {
       y: shell.margin + 12
       spacing: 8
       Text {
-        text: "{{ host }}"
+        text: {{ host }}
         color: shell.fg
         font.family: "Vellum"
         font.pixelSize: 24
         renderType: Text.NativeRendering
       }
       Text {
-        text: "{{ fingerprint }}"
+        text: {{ fingerprint }}
         color: shell.dim
         font.family: "Vellum"
         font.pixelSize: 24
@@ -142,7 +142,7 @@ ShellRoot {
       spacing: 16
 
       Text {
-        text: "@ {{ name }} {{ title }}, speak the word:"
+        text: "@ " + {{ name }} + " " + {{ title }} + ", speak the word:"
         color: shell.fg
         font.family: "Vellum"
         font.pixelSize: 24

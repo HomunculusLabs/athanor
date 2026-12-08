@@ -1,8 +1,10 @@
+import json
 import shutil
+from importlib.resources import files
 
 import pytest
 
-from athanor import boot, palette
+from athanor import boot, palette, render
 
 
 def test_cp437_has_256_glyphs():
@@ -46,3 +48,15 @@ def test_vga_font_is_4096_bytes():
     assert len(data) == 256 * 16
     # The full block fills every row.
     assert data[219 * 16 : 220 * 16] == b"\xff" * 16
+
+
+def test_greeter_quotes_what_it_is_given():
+    qml = (files("athanor") / "boot" / "greeter.qml").read_text()
+    toks = {m.group(1): "0" for m in render.TOKEN.finditer(qml)}
+    name = 'Pros"pero\\"); Qt.quit(); ("'
+    toks |= boot.greeter_strings(user="u", name=name, title="the\nMagus", host="h", fingerprint="f")
+    out = render.render(qml, toks)
+    line = next(x.strip() for x in out.splitlines() if "speak the word" in x)
+    # Each literal the line concatenates reads back as what went in.
+    literals = line.removeprefix("text: ").split(" + ")
+    assert [json.loads(x) for x in literals] == ["@ ", name, " ", "the\nMagus", ", speak the word:"]
